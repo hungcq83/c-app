@@ -10,6 +10,7 @@ A complete BLE 5.0 embedded application for STM32WB07 MCU featuring a central hu
 - **Low Latency**: ~10ms latency during data transfer using LE 2M PHY
 - **10-Second Data Interval**: Periodic sensor data transmission
 - **Robust**: Automatic reconnection, error handling, and watchdog protection
+- **Dual Toolchain**: Supports both ARM GCC and IAR Embedded Workbench
 
 ## Architecture
 
@@ -72,6 +73,19 @@ Using LE 2M PHY with 15ms connection interval during active transfer:
 
 The 15ms connection interval provides a good balance between latency and power consumption.
 
+## Compiler Compatibility
+
+The code uses a compiler abstraction layer (`include/compiler.h`) that handles differences between GCC and IAR:
+
+| Feature | GCC Syntax | IAR Syntax |
+|---------|------------|------------|
+| Packed structs | `__attribute__((packed))` | `__packed` |
+| Weak functions | `__attribute__((weak))` | `__weak` |
+| Section placement | `__attribute__((section()))` | `@ "section"` |
+| Inline forcing | `__attribute__((always_inline))` | `#pragma inline=forced` |
+
+The abstraction is automatic - code compiles correctly on both toolchains without modification.
+
 ## Project Structure
 
 ```
@@ -79,7 +93,14 @@ c-app/
 ├── include/
 │   ├── ble_config.h        # BLE configuration parameters
 │   ├── ble_types.h         # Common data types and structures
+│   ├── compiler.h          # GCC/IAR compatibility layer
 │   └── stm32wb07_hal.h     # Hardware abstraction layer interface
+├── iar/                    # IAR Embedded Workbench files
+│   ├── ble_sensor_network.eww  # IAR workspace
+│   ├── ble_peripheral.ewp      # Peripheral project
+│   ├── ble_central.ewp         # Central project
+│   ├── stm32wb07.icf           # IAR linker script
+│   └── startup_stm32wb07_iar.c # IAR startup code
 ├── src/
 │   ├── central/
 │   │   ├── ble_central.h   # Central device interface
@@ -104,25 +125,33 @@ c-app/
 
 ## Building
 
-### Prerequisites
+This project supports two toolchains:
+- **ARM GCC** (command-line, cross-platform)
+- **IAR Embedded Workbench** (IDE-based)
+
+---
+
+### Option 1: ARM GCC Toolchain
+
+#### Prerequisites
 
 1. **ARM GCC Toolchain**: `arm-none-eabi-gcc`
 2. **STM32CubeWB0 SDK**: Download from STMicroelectronics
 3. **Make**: GNU Make
 
-### Install Toolchain (macOS)
+#### Install Toolchain (macOS)
 
 ```bash
 brew install arm-none-eabi-gcc
 ```
 
-### Install Toolchain (Ubuntu/Debian)
+#### Install Toolchain (Ubuntu/Debian)
 
 ```bash
 sudo apt install gcc-arm-none-eabi
 ```
 
-### Configure SDK Path
+#### Configure SDK Path
 
 Edit the Makefile and set `STM32_SDK_PATH` to your STM32CubeWB0 installation:
 
@@ -130,13 +159,13 @@ Edit the Makefile and set `STM32_SDK_PATH` to your STM32CubeWB0 installation:
 STM32_SDK_PATH ?= /path/to/STM32CubeWB0
 ```
 
-### Build Central Device
+#### Build Central Device
 
 ```bash
 make TARGET=central
 ```
 
-### Build Peripheral Device
+#### Build Peripheral Device
 
 ```bash
 # Build peripheral with ID 0
@@ -146,10 +175,59 @@ make TARGET=peripheral PERIPHERAL_ID=0
 make peripherals
 ```
 
-### Build All Devices
+#### Build All Devices
 
 ```bash
 make all_devices
+```
+
+---
+
+### Option 2: IAR Embedded Workbench
+
+#### Prerequisites
+
+1. **IAR Embedded Workbench for ARM** (version 9.x or later)
+2. **STM32CubeWB0 SDK** (optional, for full BLE stack integration)
+
+#### Opening the Project
+
+1. Launch IAR Embedded Workbench
+2. Open the workspace file: `iar/ble_sensor_network.eww`
+3. The workspace contains two projects:
+   - `ble_peripheral` - Peripheral sensor device
+   - `ble_central` - Central hub device
+
+#### Building in IAR
+
+1. Select the desired project in the Workspace window
+2. Choose configuration: **Debug** or **Release**
+3. Build: **Project → Make** (F7)
+
+#### Changing Peripheral ID (IAR)
+
+To build for different peripheral IDs (0-5):
+
+1. Right-click the `ble_peripheral` project → **Options**
+2. Go to **C/C++ Compiler → Preprocessor**
+3. Change `PERIPHERAL_ID=0` to desired ID (0-5)
+4. Rebuild
+
+#### Batch Building
+
+Use batch build to compile all configurations:
+1. **Project → Batch Build**
+2. Select `Build All Debug` or `Build All Release`
+
+#### IAR Project Structure
+
+```
+iar/
+├── ble_sensor_network.eww    # Workspace (open this)
+├── ble_peripheral.ewp        # Peripheral project
+├── ble_central.ewp           # Central project
+├── stm32wb07.icf             # Linker configuration
+└── startup_stm32wb07_iar.c   # IAR-specific startup code
 ```
 
 ## Flashing

@@ -8,6 +8,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "compiler.h"
 #include "ble_config.h"
 
 /*============================================================================
@@ -17,8 +18,14 @@
 /**
  * @brief Sensor data packet structure
  * Transmitted every 10 seconds from peripheral to central
+ * 
+ * Note: Uses compiler abstraction for packed attribute (GCC/IAR compatible)
  */
+#if defined(COMPILER_IAR)
+__packed typedef struct {
+#else
 typedef struct __attribute__((packed)) {
+#endif
     uint8_t  peripheral_id;        /* Peripheral identifier (0-5) */
     uint32_t timestamp;            /* Unix timestamp or tick count */
     int16_t  temperature;          /* Temperature in 0.01°C units */

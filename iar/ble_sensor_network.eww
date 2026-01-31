@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<workspace>
+    <project>
+        <path>$WS_DIR$\ble_peripheral.ewp</path>
+    </project>
+    <project>
+        <path>$WS_DIR$\ble_central.ewp</path>
+    </project>
+    <batchBuild>
+        <batchDefinition>
+            <name>Build All Debug</name>
+            <member>
+                <project>ble_peripheral</project>
+                <configuration>Debug</configuration>
+            </member>
+            <member>
+                <project>ble_central</project>
+                <configuration>Debug</configuration>
+            </member>
+        </batchDefinition>
+        <batchDefinition>
+            <name>Build All Release</name>
+            <member>
+                <project>ble_peripheral</project>
+                <configuration>Release</configuration>
+            </member>
+            <member>
+                <project>ble_central</project>
+                <configuration>Release</configuration>
+            </member>
+        </batchDefinition>
+    </batchBuild>
+</workspace>
