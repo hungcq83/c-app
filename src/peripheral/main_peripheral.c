@@ -14,9 +14,12 @@
  * 4. Request short connection interval for low-latency transfer
  * 5. Transmit data
  * 6. Repeat
+ * 
+ * Requires: STM32CubeWB0 SDK
  */
 
 #include "ble_peripheral.h"
+#include "ble_stack_config.h"
 #include "stm32wb07_hal.h"
 #include <string.h>
 
@@ -93,6 +96,14 @@ static void app_init(void)
     /* Initialize debug output */
     hal_uart_init(115200);
     hal_debug_print("\n\n=== BLE Peripheral %d Starting ===\n", PERIPHERAL_ID);
+    hal_debug_print("Firmware built: %s %s\n", __DATE__, __TIME__);
+
+    /* Initialize BLE stack first */
+    if (ble_stack_init() != 0) {
+        hal_debug_print("ERROR: BLE stack init failed\n");
+        g_app_state = APP_STATE_ERROR;
+        return;
+    }
 
     /* Initialize power management */
     power_config_t power_cfg = {

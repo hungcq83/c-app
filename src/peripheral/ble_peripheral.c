@@ -7,6 +7,8 @@
  * - Transmits sensor data every 10 seconds
  * - Optimizes power consumption between transmissions
  * - Uses LE 2M PHY for minimum latency
+ * 
+ * Requires: STM32CubeWB0 SDK
  */
 
 #include "ble_peripheral.h"
@@ -15,13 +17,71 @@
 #include <stdio.h>
 
 /*============================================================================
- * BLE STACK INCLUDES (STM32WB07 Specific)
+ * STM32WB07 BLE STACK INCLUDES
  *============================================================================*/
 
-/* Note: These are placeholder includes - actual includes depend on ST's BLE stack */
-/* #include "bluenrg_lp_stack.h" */
-/* #include "bluenrg_lp_gap.h" */
-/* #include "bluenrg_lp_gatt.h" */
+#include "bluenrg_lp_stack.h"
+#include "bluenrg_lp_api.h"
+#include "bluenrg_lp_events.h"
+#include "gap_profile.h"
+#include "hci_const.h"
+#include "osal.h"
+
+/*============================================================================
+ * PRIVATE DEFINES
+ *============================================================================*/
+
+/* BLE Status codes */
+#define BLE_STATUS_SUCCESS              0x00
+
+/* GAP Roles */
+#define GAP_PERIPHERAL_ROLE             0x01
+
+/* Address types */
+#define PUBLIC_ADDR                     0x00
+#define STATIC_RANDOM_ADDR              0x01
+
+/* Advertising properties */
+#define ADV_PROP_CONNECTABLE            0x01
+#define ADV_PROP_SCANNABLE              0x02
+#define ADV_PROP_LEGACY                 0x10
+
+/* PHY definitions */
+#define LE_1M_PHY                       0x01
+#define LE_2M_PHY                       0x02
+#define LE_1M_PHY_BIT                   0x01
+#define LE_2M_PHY_BIT                   0x02
+
+/* Advertising channels */
+#define ADV_CH_37                       0x01
+#define ADV_CH_38                       0x02
+#define ADV_CH_39                       0x04
+#define ADV_CH_ALL                      (ADV_CH_37 | ADV_CH_38 | ADV_CH_39)
+
+/* UUID types */
+#define UUID_TYPE_16                    0x01
+#define UUID_TYPE_128                   0x02
+
+/* Service types */
+#define PRIMARY_SERVICE                 0x01
+#define SECONDARY_SERVICE               0x02
+
+/* Attribute permissions */
+#define ATTR_PERMISSION_NONE            0x00
+#define ATTR_PERMISSION_AUTHEN_READ     0x01
+#define ATTR_PERMISSION_AUTHOR_READ     0x02
+#define ATTR_PERMISSION_ENCRY_READ      0x04
+#define ATTR_PERMISSION_AUTHEN_WRITE    0x08
+#define ATTR_PERMISSION_AUTHOR_WRITE    0x10
+#define ATTR_PERMISSION_ENCRY_WRITE     0x20
+
+/* GATT event masks */
+#define GATT_NOTIFY_ATTRIBUTE_WRITE     0x01
+#define GATT_NOTIFY_WRITE_REQ_AND_WAIT_FOR_APPL_RESP  0x02
+#define GATT_NOTIFY_READ_REQ_AND_WAIT_FOR_APPL_RESP   0x04
+
+/* Disconnect reasons */
+#define HCI_REMOTE_USER_TERMINATED_CONNECTION   0x13
 
 /*============================================================================
  * PRIVATE VARIABLES
@@ -31,6 +91,9 @@ static peripheral_context_t g_peripheral_ctx;
 static bool g_initialized = false;
 
 /* GATT Service and Characteristic Handles */
+static uint16_t g_gap_service_handle;
+static uint16_t g_dev_name_char_handle;
+static uint16_t g_appearance_char_handle;
 static uint16_t g_service_handle;
 static uint16_t g_data_char_handle;
 static uint16_t g_ctrl_char_handle;
@@ -45,6 +108,9 @@ static uint8_t g_adv_data[31];
 static uint8_t g_adv_data_len;
 static uint8_t g_scan_resp_data[31];
 static uint8_t g_scan_resp_len;
+
+/* Advertising handle */
+static uint8_t g_adv_handle = 0;
 
 /*============================================================================
  * PRIVATE FUNCTION DECLARATIONS
@@ -150,6 +216,8 @@ void ble_peripheral_deinit(void)
 
 ble_error_t ble_peripheral_start_advertising(bool fast_mode)
 {
+    tBleStatus status;
+    
     if (!g_initialized) {
         return BLE_ERROR_INIT;
     }
@@ -161,15 +229,6 @@ ble_error_t ble_peripheral_start_advertising(bool fast_mode)
     /* Build advertising data */
     build_advertising_data();
 
-    /*
-     * Configure advertising parameters
-     * 
-     * For BLE 5.0 on STM32WB07, we use extended advertising
-     * with the following optimizations:
-     * - Fast mode: 30-60ms intervals for quick connection
-     * - Slow mode: 1-2s intervals for power saving
-     */
-    
     uint16_t adv_interval_min, adv_interval_max;
     
     if (fast_mode) {
@@ -180,34 +239,67 @@ ble_error_t ble_peripheral_start_advertising(bool fast_mode)
         adv_interval_max = ADV_INTERVAL_SLOW_MAX;
     }
 
-    /*
-     * STM32WB07 BLE Stack API Call (Placeholder)
-     * 
-     * ret = aci_gap_set_advertising_configuration(
-     *     0,                              // Advertising handle
-     *     GAP_MODE_GENERAL_DISCOVERABLE,  // Discoverable mode
-     *     ADV_PROP_CONNECTABLE | ADV_PROP_SCANNABLE,
-     *     adv_interval_min,
-     *     adv_interval_max,
-     *     ADV_CH_ALL,                     // All channels
-     *     PUBLIC_ADDR,                    // Own address type
-     *     NULL,                           // Peer address (none)
-     *     ADV_NO_WHITE_LIST_USE,
-     *     0,                              // TX power (0 dBm)
-     *     LE_1M_PHY,                      // Primary PHY
-     *     0,                              // Secondary max skip
-     *     LE_1M_PHY,                      // Secondary PHY
-     *     0,                              // SID
-     *     0                               // Scan request notification
-     * );
-     * 
-     * ret = aci_gap_set_advertising_data(0, ADV_COMPLETE_DATA, 
-     *                                    g_adv_data_len, g_adv_data);
-     * 
-     * ret = aci_gap_set_scan_response_data(0, g_scan_resp_len, g_scan_resp_data);
-     * 
-     * ret = aci_gap_set_advertising_enable(ENABLE, 1, &adv_handle);
-     */
+    /* Set advertising configuration */
+    Advertising_Set_Parameters_t adv_params;
+    adv_params.Advertising_Handle = g_adv_handle;
+    adv_params.Duration = 0;  /* Continuous */
+    adv_params.Max_Extended_Advertising_Events = 0;
+    
+    status = aci_gap_set_advertising_configuration(
+        g_adv_handle,
+        GAP_MODE_GENERAL_DISCOVERABLE,
+        ADV_PROP_CONNECTABLE | ADV_PROP_SCANNABLE | ADV_PROP_LEGACY,
+        adv_interval_min,
+        adv_interval_max,
+        ADV_CH_ALL,
+        PUBLIC_ADDR,
+        NULL,  /* No peer address */
+        ADV_NO_WHITE_LIST_USE,
+        0,     /* TX power: 0 dBm */
+        LE_1M_PHY,
+        0,     /* Secondary max skip */
+        LE_1M_PHY,
+        0,     /* Advertising SID */
+        0      /* No scan request notification */
+    );
+    
+    if (status != BLE_STATUS_SUCCESS) {
+        hal_debug_print("ERROR: Set advertising config failed: 0x%02X\n", status);
+        return BLE_ERROR_INIT;
+    }
+
+    /* Set advertising data */
+    status = aci_gap_set_advertising_data(
+        g_adv_handle,
+        ADV_COMPLETE_DATA,
+        g_adv_data_len,
+        g_adv_data
+    );
+    
+    if (status != BLE_STATUS_SUCCESS) {
+        hal_debug_print("ERROR: Set advertising data failed: 0x%02X\n", status);
+        return BLE_ERROR_INIT;
+    }
+
+    /* Set scan response data */
+    status = aci_gap_set_scan_response_data(
+        g_adv_handle,
+        g_scan_resp_len,
+        g_scan_resp_data
+    );
+    
+    if (status != BLE_STATUS_SUCCESS) {
+        hal_debug_print("ERROR: Set scan response failed: 0x%02X\n", status);
+        return BLE_ERROR_INIT;
+    }
+
+    /* Enable advertising */
+    status = aci_gap_set_advertising_enable(ENABLE, 1, &adv_params);
+    
+    if (status != BLE_STATUS_SUCCESS) {
+        hal_debug_print("ERROR: Enable advertising failed: 0x%02X\n", status);
+        return BLE_ERROR_INIT;
+    }
 
     g_peripheral_ctx.advertising = true;
     g_peripheral_ctx.state = CONN_STATE_DISCONNECTED;
@@ -219,14 +311,23 @@ ble_error_t ble_peripheral_start_advertising(bool fast_mode)
 
 ble_error_t ble_peripheral_stop_advertising(void)
 {
+    tBleStatus status;
+    
     if (!g_initialized || !g_peripheral_ctx.advertising) {
         return BLE_OK;
     }
 
-    /*
-     * STM32WB07 BLE Stack API Call (Placeholder)
-     * ret = aci_gap_set_advertising_enable(DISABLE, 0, NULL);
-     */
+    Advertising_Set_Parameters_t adv_params;
+    adv_params.Advertising_Handle = g_adv_handle;
+    adv_params.Duration = 0;
+    adv_params.Max_Extended_Advertising_Events = 0;
+    
+    status = aci_gap_set_advertising_enable(DISABLE, 1, &adv_params);
+    
+    if (status != BLE_STATUS_SUCCESS) {
+        hal_debug_print("ERROR: Disable advertising failed: 0x%02X\n", status);
+        return BLE_ERROR_INIT;
+    }
 
     g_peripheral_ctx.advertising = false;
 
@@ -252,21 +353,29 @@ uint8_t ble_peripheral_get_conn_handle(void)
 
 ble_error_t ble_peripheral_disconnect(void)
 {
+    tBleStatus status;
+    
     if (!g_initialized || !ble_peripheral_is_connected()) {
         return BLE_OK;
     }
 
-    /*
-     * STM32WB07 BLE Stack API Call (Placeholder)
-     * ret = aci_gap_terminate(g_peripheral_ctx.conn_handle, 
-     *                         HCI_REMOTE_USER_TERMINATED_CONNECTION);
-     */
+    status = aci_gap_terminate(
+        g_peripheral_ctx.conn_handle,
+        HCI_REMOTE_USER_TERMINATED_CONNECTION
+    );
+    
+    if (status != BLE_STATUS_SUCCESS) {
+        hal_debug_print("ERROR: Terminate connection failed: 0x%02X\n", status);
+        return BLE_ERROR_CONNECTION;
+    }
 
     return BLE_OK;
 }
 
 ble_error_t ble_peripheral_request_conn_update(bool active_mode)
 {
+    tBleStatus status;
+    
     if (!ble_peripheral_is_connected()) {
         return BLE_ERROR_CONNECTION;
     }
@@ -286,16 +395,18 @@ ble_error_t ble_peripheral_request_conn_update(bool active_mode)
         latency = SLAVE_LATENCY_IDLE;
     }
 
-    /*
-     * STM32WB07 BLE Stack API Call (Placeholder)
-     * ret = aci_l2cap_connection_parameter_update_req(
-     *     g_peripheral_ctx.conn_handle,
-     *     interval_min,
-     *     interval_max,
-     *     latency,
-     *     SUPERVISION_TIMEOUT
-     * );
-     */
+    status = aci_l2cap_connection_parameter_update_req(
+        g_peripheral_ctx.conn_handle,
+        interval_min,
+        interval_max,
+        latency,
+        SUPERVISION_TIMEOUT
+    );
+    
+    if (status != BLE_STATUS_SUCCESS) {
+        hal_debug_print("WARN: Connection update request failed: 0x%02X\n", status);
+        return BLE_ERROR_CONNECTION;
+    }
 
     hal_debug_print("Requested connection update (%s mode)\n", 
                     active_mode ? "active" : "idle");
@@ -305,22 +416,25 @@ ble_error_t ble_peripheral_request_conn_update(bool active_mode)
 
 ble_error_t ble_peripheral_request_phy_update(void)
 {
+    tBleStatus status;
+    
     if (!ble_peripheral_is_connected()) {
         return BLE_ERROR_CONNECTION;
     }
 
-    /*
-     * Request LE 2M PHY for minimum latency
-     * 
-     * STM32WB07 BLE Stack API Call (Placeholder)
-     * ret = hci_le_set_phy(
-     *     g_peripheral_ctx.conn_handle,
-     *     0,                  // All PHYs (let controller decide)
-     *     PREFERRED_PHY_TX,   // LE 2M for TX
-     *     PREFERRED_PHY_RX,   // LE 2M for RX
-     *     PHY_OPTIONS         // No preference for coded
-     * );
-     */
+    /* Request LE 2M PHY for minimum latency */
+    status = hci_le_set_phy(
+        g_peripheral_ctx.conn_handle,
+        0,                  /* All PHYs preference (let controller decide) */
+        LE_2M_PHY_BIT,      /* TX PHY: LE 2M */
+        LE_2M_PHY_BIT,      /* RX PHY: LE 2M */
+        0                   /* No preference for coded PHY */
+    );
+    
+    if (status != BLE_STATUS_SUCCESS) {
+        hal_debug_print("WARN: PHY update request failed: 0x%02X\n", status);
+        return BLE_ERROR_CONNECTION;
+    }
 
     hal_debug_print("Requested PHY update to LE 2M\n");
 
@@ -329,6 +443,8 @@ ble_error_t ble_peripheral_request_phy_update(void)
 
 ble_error_t ble_peripheral_send_data(const sensor_data_t *data)
 {
+    tBleStatus status;
+    
     if (!g_initialized) {
         return BLE_ERROR_INIT;
     }
@@ -348,16 +464,22 @@ ble_error_t ble_peripheral_send_data(const sensor_data_t *data)
     tx_data.timestamp = hal_rtc_get_timestamp();
     tx_data.checksum = calc_checksum((uint8_t*)&tx_data, sizeof(sensor_data_t) - 1);
 
-    /*
-     * STM32WB07 BLE Stack API Call (Placeholder)
-     * ret = aci_gatt_update_char_value(
-     *     g_service_handle,
-     *     g_data_char_handle,
-     *     0,                          // Offset
-     *     sizeof(sensor_data_t),      // Length
-     *     (uint8_t*)&tx_data          // Data
-     * );
-     */
+    /* Update characteristic value and send notification */
+    status = aci_gatt_update_char_value_ext(
+        g_peripheral_ctx.conn_handle,
+        g_service_handle,
+        g_data_char_handle,
+        0x01,  /* Notification flag */
+        sizeof(sensor_data_t),
+        0,     /* Offset */
+        sizeof(sensor_data_t),
+        (uint8_t*)&tx_data
+    );
+    
+    if (status != BLE_STATUS_SUCCESS) {
+        hal_debug_print("ERROR: Send data failed: 0x%02X\n", status);
+        return BLE_ERROR_GATT;
+    }
 
     g_peripheral_ctx.tx_count++;
 
@@ -374,16 +496,6 @@ bool ble_peripheral_notifications_enabled(void)
 ble_error_t ble_peripheral_set_power_mode(power_mode_t mode)
 {
     g_peripheral_ctx.power_mode = mode;
-
-    /*
-     * Configure power mode
-     * 
-     * For STM32WB07, we use different strategies:
-     * - POWER_MODE_RUN: Full speed operation
-     * - POWER_MODE_SLEEP: CPU in sleep, peripherals active
-     * - POWER_MODE_STOP: Most peripherals off, BLE maintains connection
-     * - POWER_MODE_STANDBY: Deep sleep with RTC wake-up
-     */
 
     switch (mode) {
         case POWER_MODE_RUN:
@@ -451,16 +563,8 @@ uint8_t ble_peripheral_deep_sleep_until_next_tx(void)
 
 void ble_peripheral_process(void)
 {
-    /*
-     * Process BLE stack events
-     * This should be called from the main loop
-     * 
-     * On STM32WB07, events come from the BLE stack through callbacks
-     * or by polling hci_user_evt_proc()
-     * 
-     * Placeholder for actual BLE event processing:
-     * hci_user_evt_proc();
-     */
+    /* Process BLE stack events */
+    BTLE_StackTick();
 }
 
 peripheral_context_t* ble_peripheral_get_context(void)
@@ -474,25 +578,36 @@ peripheral_context_t* ble_peripheral_get_context(void)
 
 static ble_error_t init_ble_stack(void)
 {
-    /*
-     * Initialize the BLE stack for STM32WB07
-     * 
-     * STM32WB07 BLE Stack API Calls (Placeholder):
-     * 
-     * BlueNRG_Stack_Init_Params_t init_params = {
-     *     .config_table = NULL,
-     *     .ble_config_table_size = 0,
-     *     .num_attr_records = 68,
-     *     .num_links = MAX_NUM_CONNECTIONS,
-     *     .att_mtu = MAX_ATT_MTU,
-     *     .num_of_concurrent_gatt_client_procs = 0,
-     *     .num_mblocks_for_memory_pool = MBLOCKS_COUNT,
-     *     .max_cte_iq_samples_per_slot = 0,
-     *     .options = 0
-     * };
-     * 
-     * ret = BlueNRG_Stack_Initialization(&init_params);
-     */
+    tBleStatus status;
+    uint8_t bdaddr[6];
+    
+    /* Generate random static address based on peripheral ID */
+    uint32_t random = hal_rng_get();
+    bdaddr[0] = (random >> 0) & 0xFF;
+    bdaddr[1] = (random >> 8) & 0xFF;
+    bdaddr[2] = (random >> 16) & 0xFF;
+    bdaddr[3] = (random >> 24) & 0xFF;
+    bdaddr[4] = g_peripheral_ctx.peripheral_id;
+    bdaddr[5] = 0xC0 | (g_peripheral_ctx.peripheral_id & 0x0F);  /* Static random address MSBs */
+
+    /* Initialize BLE stack */
+    status = aci_hal_write_config_data(
+        CONFIG_DATA_PUBADDR_OFFSET,
+        6,
+        bdaddr
+    );
+    
+    if (status != BLE_STATUS_SUCCESS) {
+        hal_debug_print("ERROR: Write config data failed: 0x%02X\n", status);
+        return BLE_ERROR_INIT;
+    }
+
+    /* Set TX power */
+    status = aci_hal_set_tx_power_level(0, 24);  /* 0 dBm */
+    
+    if (status != BLE_STATUS_SUCCESS) {
+        hal_debug_print("WARN: Set TX power failed: 0x%02X\n", status);
+    }
 
     hal_debug_print("BLE stack initialized\n");
 
@@ -501,41 +616,57 @@ static ble_error_t init_ble_stack(void)
 
 static ble_error_t init_gap(void)
 {
+    tBleStatus status;
     char device_name[PERIPHERAL_NAME_MAX_LEN];
     
     /* Create unique device name */
     snprintf(device_name, sizeof(device_name), "%s%d", 
              PERIPHERAL_NAME_PREFIX, g_peripheral_ctx.peripheral_id);
 
-    /*
-     * Initialize GAP
-     * 
-     * STM32WB07 BLE Stack API Calls (Placeholder):
-     * 
-     * ret = aci_gap_init(
-     *     GAP_PERIPHERAL_ROLE,
-     *     PRIVACY_DISABLED,
-     *     strlen(device_name),
-     *     STATIC_RANDOM_ADDR,
-     *     &g_service_handle,
-     *     &dev_name_char_handle,
-     *     &appearance_char_handle
-     * );
-     * 
-     * ret = aci_gap_set_device_name(strlen(device_name), (uint8_t*)device_name);
-     * 
-     * // Set security requirements (optional encryption)
-     * ret = aci_gap_set_authentication_requirement(
-     *     BONDING,
-     *     MITM_PROTECTION_NOT_REQUIRED,
-     *     SC_IS_NOT_SUPPORTED,
-     *     KEYPRESS_NOT_SUPPORTED,
-     *     7,      // Min encryption key size
-     *     16,     // Max encryption key size
-     *     USE_FIXED_PIN_FOR_PAIRING,
-     *     123456  // Fixed PIN
-     * );
-     */
+    /* Initialize GAP */
+    status = aci_gap_init(
+        GAP_PERIPHERAL_ROLE,
+        0x00,  /* Privacy disabled */
+        strlen(device_name),
+        STATIC_RANDOM_ADDR,
+        &g_gap_service_handle,
+        &g_dev_name_char_handle,
+        &g_appearance_char_handle
+    );
+    
+    if (status != BLE_STATUS_SUCCESS) {
+        hal_debug_print("ERROR: GAP init failed: 0x%02X\n", status);
+        return BLE_ERROR_INIT;
+    }
+
+    /* Set device name */
+    status = aci_gatt_update_char_value(
+        g_gap_service_handle,
+        g_dev_name_char_handle,
+        0,
+        strlen(device_name),
+        (uint8_t*)device_name
+    );
+    
+    if (status != BLE_STATUS_SUCCESS) {
+        hal_debug_print("WARN: Set device name failed: 0x%02X\n", status);
+    }
+
+    /* Set authentication requirements (no security for this example) */
+    status = aci_gap_set_authentication_requirement(
+        NO_BONDING,
+        MITM_PROTECTION_NOT_REQUIRED,
+        SC_IS_NOT_SUPPORTED,
+        KEYPRESS_IS_NOT_SUPPORTED,
+        7,      /* Min encryption key size */
+        16,     /* Max encryption key size */
+        DONOT_USE_FIXED_PIN_FOR_PAIRING,
+        0       /* Fixed PIN (not used) */
+    );
+    
+    if (status != BLE_STATUS_SUCCESS) {
+        hal_debug_print("WARN: Set auth requirement failed: 0x%02X\n", status);
+    }
 
     hal_debug_print("GAP initialized: %s\n", device_name);
 
@@ -544,63 +675,76 @@ static ble_error_t init_gap(void)
 
 static ble_error_t init_gatt_service(void)
 {
-    /*
-     * Add custom GATT service with sensor data characteristic
-     * 
-     * STM32WB07 BLE Stack API Calls (Placeholder):
-     * 
-     * // Add primary service
-     * Char_UUID_t service_uuid;
-     * memcpy(service_uuid.Char_UUID_128, g_service_uuid, 16);
-     * 
-     * ret = aci_gatt_add_service(
-     *     UUID_TYPE_128,
-     *     &service_uuid,
-     *     PRIMARY_SERVICE,
-     *     10,                    // Max attribute records
-     *     &g_service_handle
-     * );
-     * 
-     * // Add sensor data characteristic (Notify only)
-     * Char_UUID_t data_char_uuid;
-     * memcpy(data_char_uuid.Char_UUID_128, g_data_char_uuid, 16);
-     * 
-     * ret = aci_gatt_add_char(
-     *     g_service_handle,
-     *     UUID_TYPE_128,
-     *     &data_char_uuid,
-     *     sizeof(sensor_data_t),           // Max length
-     *     CHAR_PROP_NOTIFY | CHAR_PROP_READ,
-     *     ATTR_PERMISSION_NONE,
-     *     GATT_NOTIFY_ATTRIBUTE_WRITE,     // Event mask
-     *     16,                              // Encryption key size
-     *     1,                               // Variable length
-     *     &g_data_char_handle
-     * );
-     * 
-     * // Add control characteristic (Write)
-     * Char_UUID_t ctrl_char_uuid;
-     * memcpy(ctrl_char_uuid.Char_UUID_128, g_ctrl_char_uuid, 16);
-     * 
-     * ret = aci_gatt_add_char(
-     *     g_service_handle,
-     *     UUID_TYPE_128,
-     *     &ctrl_char_uuid,
-     *     4,                               // Max length
-     *     CHAR_PROP_WRITE | CHAR_PROP_WRITE_NO_RSP,
-     *     ATTR_PERMISSION_NONE,
-     *     GATT_NOTIFY_ATTRIBUTE_WRITE,
-     *     16,
-     *     0,                               // Fixed length
-     *     &g_ctrl_char_handle
-     * );
-     */
+    tBleStatus status;
+    Service_UUID_t service_uuid;
+    Char_UUID_t char_uuid;
+
+    /* Add custom service */
+    service_uuid.Service_UUID_Type = UUID_TYPE_128;
+    memcpy(service_uuid.Service_UUID_128.Value, g_service_uuid, 16);
+    
+    status = aci_gatt_add_service(
+        UUID_TYPE_128,
+        &service_uuid,
+        PRIMARY_SERVICE,
+        10,  /* Max attribute records */
+        &g_service_handle
+    );
+    
+    if (status != BLE_STATUS_SUCCESS) {
+        hal_debug_print("ERROR: Add service failed: 0x%02X\n", status);
+        return BLE_ERROR_GATT;
+    }
+
+    /* Add sensor data characteristic (Read + Notify) */
+    char_uuid.Char_UUID_Type = UUID_TYPE_128;
+    memcpy(char_uuid.Char_UUID_128.Value, g_data_char_uuid, 16);
+    
+    status = aci_gatt_add_char(
+        g_service_handle,
+        UUID_TYPE_128,
+        &char_uuid,
+        sizeof(sensor_data_t),
+        CHAR_PROP_READ | CHAR_PROP_NOTIFY,
+        ATTR_PERMISSION_NONE,
+        GATT_NOTIFY_ATTRIBUTE_WRITE,
+        16,  /* Encryption key size */
+        1,   /* Variable length */
+        &g_data_char_handle
+    );
+    
+    if (status != BLE_STATUS_SUCCESS) {
+        hal_debug_print("ERROR: Add data char failed: 0x%02X\n", status);
+        return BLE_ERROR_GATT;
+    }
+
+    /* Add control characteristic (Write) */
+    char_uuid.Char_UUID_Type = UUID_TYPE_128;
+    memcpy(char_uuid.Char_UUID_128.Value, g_ctrl_char_uuid, 16);
+    
+    status = aci_gatt_add_char(
+        g_service_handle,
+        UUID_TYPE_128,
+        &char_uuid,
+        4,  /* Max length */
+        CHAR_PROP_WRITE | CHAR_PROP_WRITE_NO_RSP,
+        ATTR_PERMISSION_NONE,
+        GATT_NOTIFY_ATTRIBUTE_WRITE,
+        16,
+        0,  /* Fixed length */
+        &g_ctrl_char_handle
+    );
+    
+    if (status != BLE_STATUS_SUCCESS) {
+        hal_debug_print("ERROR: Add ctrl char failed: 0x%02X\n", status);
+        return BLE_ERROR_GATT;
+    }
 
     g_peripheral_ctx.service_handle = g_service_handle;
     g_peripheral_ctx.data_char_handle = g_data_char_handle;
     g_peripheral_ctx.ctrl_char_handle = g_ctrl_char_handle;
 
-    hal_debug_print("GATT service initialized\n");
+    hal_debug_print("GATT service initialized (handle: 0x%04X)\n", g_service_handle);
 
     return BLE_OK;
 }
@@ -617,12 +761,12 @@ static void build_advertising_data(void)
     
     /* Flags */
     g_adv_data[idx++] = 2;                          /* Length */
-    g_adv_data[idx++] = 0x01;                       /* AD Type: Flags */
-    g_adv_data[idx++] = 0x06;                       /* LE General Discoverable, BR/EDR not supported */
+    g_adv_data[idx++] = AD_TYPE_FLAGS;
+    g_adv_data[idx++] = FLAG_BIT_LE_GENERAL_DISCOVERABLE_MODE | FLAG_BIT_BR_EDR_NOT_SUPPORTED;
 
     /* Complete 128-bit Service UUIDs */
     g_adv_data[idx++] = 17;                         /* Length */
-    g_adv_data[idx++] = 0x07;                       /* AD Type: Complete 128-bit UUIDs */
+    g_adv_data[idx++] = AD_TYPE_128_BIT_SERV_UUID_CMPLT_LIST;
     memcpy(&g_adv_data[idx], g_service_uuid, 16);
     idx += 16;
 
@@ -634,13 +778,13 @@ static void build_advertising_data(void)
     /* Complete Local Name */
     uint8_t name_len = strlen(device_name);
     g_scan_resp_data[idx++] = name_len + 1;         /* Length */
-    g_scan_resp_data[idx++] = 0x09;                 /* AD Type: Complete Local Name */
+    g_scan_resp_data[idx++] = AD_TYPE_COMPLETE_LOCAL_NAME;
     memcpy(&g_scan_resp_data[idx], device_name, name_len);
     idx += name_len;
 
     /* Manufacturer Specific Data */
     g_scan_resp_data[idx++] = 4;                    /* Length */
-    g_scan_resp_data[idx++] = 0xFF;                 /* AD Type: Manufacturer Specific */
+    g_scan_resp_data[idx++] = AD_TYPE_MANUFACTURER_SPECIFIC_DATA;
     g_scan_resp_data[idx++] = (MANUFACTURER_ID & 0xFF);
     g_scan_resp_data[idx++] = (MANUFACTURER_ID >> 8);
     g_scan_resp_data[idx++] = g_peripheral_ctx.peripheral_id;
@@ -729,56 +873,116 @@ static void handle_notification_change(bool enabled)
 
 /*============================================================================
  * BLE STACK CALLBACK HANDLERS
- * These would be registered with the BLE stack during initialization
+ * These are called by the BLE stack - implement in your application
  *============================================================================*/
 
-/*
- * Example callback implementation for STM32WB07:
- * 
- * void hci_le_connection_complete_event(uint8_t Status,
- *                                       uint16_t Connection_Handle,
- *                                       uint8_t Role,
- *                                       uint8_t Peer_Address_Type,
- *                                       uint8_t Peer_Address[6],
- *                                       uint16_t Conn_Interval,
- *                                       uint16_t Conn_Latency,
- *                                       uint16_t Supervision_Timeout,
- *                                       uint8_t Master_Clock_Accuracy)
- * {
- *     if (Status == BLE_STATUS_SUCCESS) {
- *         handle_connection_event(Connection_Handle, Peer_Address);
- *     }
- * }
- * 
- * void hci_disconnection_complete_event(uint8_t Status,
- *                                       uint16_t Connection_Handle,
- *                                       uint8_t Reason)
- * {
- *     if (Status == BLE_STATUS_SUCCESS) {
- *         handle_disconnection_event(Connection_Handle, Reason);
- *     }
- * }
- * 
- * void aci_gatt_attribute_modified_event(uint16_t Connection_Handle,
- *                                        uint16_t Attr_Handle,
- *                                        uint16_t Offset,
- *                                        uint16_t Attr_Data_Length,
- *                                        uint8_t Attr_Data[])
- * {
- *     // Check if this is CCCD modification (notifications enable/disable)
- *     if (Attr_Handle == g_data_char_handle + 2) {  // CCCD is at char_handle + 2
- *         uint16_t cccd_value = Attr_Data[0] | (Attr_Data[1] << 8);
- *         handle_notification_change(cccd_value == 0x0001);
- *     }
- * }
- * 
- * void hci_le_phy_update_complete_event(uint8_t Status,
- *                                       uint16_t Connection_Handle,
- *                                       uint8_t TX_PHY,
- *                                       uint8_t RX_PHY)
- * {
- *     if (Status == BLE_STATUS_SUCCESS) {
- *         handle_phy_update_event(TX_PHY, RX_PHY);
- *     }
- * }
+/**
+ * @brief Connection complete event callback
  */
+void hci_le_connection_complete_event(uint8_t Status,
+                                      uint16_t Connection_Handle,
+                                      uint8_t Role,
+                                      uint8_t Peer_Address_Type,
+                                      uint8_t Peer_Address[6],
+                                      uint16_t Conn_Interval,
+                                      uint16_t Conn_Latency,
+                                      uint16_t Supervision_Timeout,
+                                      uint8_t Master_Clock_Accuracy)
+{
+    if (Status == BLE_STATUS_SUCCESS) {
+        handle_connection_event((uint8_t)Connection_Handle, Peer_Address);
+    } else {
+        hal_debug_print("Connection failed: 0x%02X\n", Status);
+    }
+}
+
+/**
+ * @brief Enhanced connection complete event callback (BLE 5.0)
+ */
+void hci_le_enhanced_connection_complete_event(uint8_t Status,
+                                               uint16_t Connection_Handle,
+                                               uint8_t Role,
+                                               uint8_t Peer_Address_Type,
+                                               uint8_t Peer_Address[6],
+                                               uint8_t Local_Resolvable_Private_Address[6],
+                                               uint8_t Peer_Resolvable_Private_Address[6],
+                                               uint16_t Conn_Interval,
+                                               uint16_t Conn_Latency,
+                                               uint16_t Supervision_Timeout,
+                                               uint8_t Master_Clock_Accuracy)
+{
+    if (Status == BLE_STATUS_SUCCESS) {
+        handle_connection_event((uint8_t)Connection_Handle, Peer_Address);
+    }
+}
+
+/**
+ * @brief Disconnection complete event callback
+ */
+void hci_disconnection_complete_event(uint8_t Status,
+                                      uint16_t Connection_Handle,
+                                      uint8_t Reason)
+{
+    if (Status == BLE_STATUS_SUCCESS) {
+        handle_disconnection_event((uint8_t)Connection_Handle, Reason);
+    }
+}
+
+/**
+ * @brief PHY update complete event callback
+ */
+void hci_le_phy_update_complete_event(uint8_t Status,
+                                      uint16_t Connection_Handle,
+                                      uint8_t TX_PHY,
+                                      uint8_t RX_PHY)
+{
+    if (Status == BLE_STATUS_SUCCESS) {
+        handle_phy_update_event(TX_PHY, RX_PHY);
+    }
+}
+
+/**
+ * @brief Connection parameter update complete callback
+ */
+void hci_le_connection_update_complete_event(uint8_t Status,
+                                             uint16_t Connection_Handle,
+                                             uint16_t Conn_Interval,
+                                             uint16_t Conn_Latency,
+                                             uint16_t Supervision_Timeout)
+{
+    if (Status == BLE_STATUS_SUCCESS) {
+        handle_conn_param_update_event(Conn_Interval, Conn_Latency, Supervision_Timeout);
+    }
+}
+
+/**
+ * @brief GATT attribute modified event callback
+ */
+void aci_gatt_attribute_modified_event(uint16_t Connection_Handle,
+                                       uint16_t Attr_Handle,
+                                       uint16_t Offset,
+                                       uint16_t Attr_Data_Length,
+                                       uint8_t Attr_Data[])
+{
+    /* Check if this is CCCD modification (notifications enable/disable) */
+    /* CCCD is at characteristic handle + 2 */
+    if (Attr_Handle == g_data_char_handle + 2) {
+        uint16_t cccd_value = Attr_Data[0] | ((uint16_t)Attr_Data[1] << 8);
+        handle_notification_change(cccd_value == 0x0001);
+    }
+    
+    /* Check if this is control characteristic write */
+    if (Attr_Handle == g_ctrl_char_handle + 1) {
+        hal_debug_print("Received control command: 0x%02X\n", Attr_Data[0]);
+        /* Handle control commands here */
+    }
+}
+
+/**
+ * @brief GATT TX pool available event
+ */
+void aci_gatt_tx_pool_available_event(uint16_t Connection_Handle,
+                                      uint16_t Available_Buffers)
+{
+    /* TX buffer available - can send more data if needed */
+}

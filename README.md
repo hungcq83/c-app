@@ -2,6 +2,9 @@
 
 A complete BLE 5.0 embedded application for STM32WB07 MCU featuring a central hub connecting to 6 peripheral sensor devices with optimized battery usage and low latency data transfer.
 
+> **Note**: This project requires the **STM32CubeWB0 SDK** from STMicroelectronics for compilation.
+> Download from: https://www.st.com/en/embedded-software/stm32cubewb0.html
+
 ## Features
 
 - **BLE 5.0 Compliant**: Full BLE 5.0 support with LE 2M PHY for low latency
@@ -188,7 +191,18 @@ make all_devices
 #### Prerequisites
 
 1. **IAR Embedded Workbench for ARM** (version 9.x or later)
-2. **STM32CubeWB0 SDK** (optional, for full BLE stack integration)
+2. **STM32CubeWB0 SDK** (required for BLE stack)
+
+#### Installing STM32CubeWB0 SDK
+
+1. Download from: https://www.st.com/en/embedded-software/stm32cubewb0.html
+2. Extract to a folder adjacent to this project:
+   ```
+   projects/
+   ├── c-app/              (this project)
+   └── STM32CubeWB0/       (SDK - extract here)
+   ```
+3. Alternatively, update the include paths in the IAR project files to match your SDK location
 
 #### Opening the Project
 

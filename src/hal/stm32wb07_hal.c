@@ -5,31 +5,37 @@
  * This file provides the hardware abstraction for the STM32WB07 MCU.
  * It includes power management, RTC, GPIO, UART, and other peripherals.
  * 
- * Note: This is a reference implementation. Actual implementation
- * requires the STM32WB07 HAL/LL drivers from STMicroelectronics.
+ * Requires: STM32CubeWB0 SDK
  */
 
 #include "stm32wb07_hal.h"
+#include "compiler.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
 /*============================================================================
- * STM32WB07 SPECIFIC INCLUDES
+ * STM32WB07 HAL/LL INCLUDES
  *============================================================================*/
 
-/*
- * These would be the actual STM32WB07 HAL includes:
- * 
- * #include "stm32wb0x.h"
- * #include "stm32wb0x_hal.h"
- * #include "stm32wb0x_ll_pwr.h"
- * #include "stm32wb0x_ll_rtc.h"
- * #include "stm32wb0x_ll_gpio.h"
- * #include "stm32wb0x_ll_usart.h"
- * #include "stm32wb0x_ll_adc.h"
- * #include "stm32wb0x_ll_rng.h"
- */
+#include "stm32wb0x.h"
+#include "stm32wb0x_hal.h"
+#include "stm32wb0x_ll_pwr.h"
+#include "stm32wb0x_ll_rcc.h"
+#include "stm32wb0x_ll_rtc.h"
+#include "stm32wb0x_ll_gpio.h"
+#include "stm32wb0x_ll_usart.h"
+#include "stm32wb0x_ll_adc.h"
+#include "stm32wb0x_ll_rng.h"
+#include "stm32wb0x_ll_iwdg.h"
+#include "stm32wb0x_ll_bus.h"
+#include "stm32wb0x_ll_cortex.h"
+#include "stm32wb0x_ll_system.h"
+
+/* BLE stack includes for power management integration */
+#include "bluenrg_lp_stack.h"
+#include "bleplat.h"
+#include "rf_driver_ll_radio_2g4.h"
 
 /*============================================================================
  * PRIVATE DEFINES
@@ -38,17 +44,23 @@
 /* System tick frequency */
 #define SYSTICK_FREQ_HZ             1000
 
-/* Debug UART configuration */
-#define DEBUG_UART_BAUDRATE         115200
+/* Debug UART */
+#define DEBUG_USART                 USART1
+#define DEBUG_USART_BAUDRATE        115200
+#define DEBUG_TX_GPIO_PORT          GPIOA
+#define DEBUG_TX_GPIO_PIN           LL_GPIO_PIN_9
+#define DEBUG_RX_GPIO_PORT          GPIOA
+#define DEBUG_RX_GPIO_PIN           LL_GPIO_PIN_10
+#define DEBUG_GPIO_AF               LL_GPIO_AF_0
 
 /* ADC configuration */
-#define ADC_RESOLUTION              12
+#define ADC_RESOLUTION_BITS         12
 #define ADC_VREF_MV                 3300
 
-/* Internal temperature sensor calibration (typical values) */
-#define TEMP_CAL1_VALUE             30      /* Calibration at 30°C */
-#define TEMP_CAL1_ADC               1030    /* ADC value at 30°C */
-#define TEMP_SLOPE                  3.3f    /* mV/°C */
+/* Temperature sensor calibration */
+#define TEMP_CAL1_ADDR              ((uint16_t*)0x1FFF7A2C)  /* Calibration at 30°C */
+#define TEMP_CAL1_TEMP              30
+#define TEMP_AVG_SLOPE              2500  /* µV/°C */
 
 /*============================================================================
  * PRIVATE VARIABLES
@@ -61,12 +73,18 @@ static bool g_initialized = false;
 /* Debug output buffer */
 static char g_debug_buffer[256];
 
+/* RTC handle */
+static RTC_HandleTypeDef g_hrtc;
+
+/* ADC handle */
+static ADC_HandleTypeDef g_hadc;
+
 /*============================================================================
  * PRIVATE FUNCTION DECLARATIONS
  *============================================================================*/
 
 static void system_clock_config(void);
-static void systick_config(void);
+static void gpio_clock_enable(void);
 
 /*============================================================================
  * SYSTEM INITIALIZATION
@@ -78,31 +96,14 @@ int hal_system_init(void)
         return 0;
     }
 
-    /*
-     * STM32WB07 System Initialization:
-     * 
-     * 1. Configure system clocks
-     * 2. Configure SysTick for 1ms interrupts
-     * 3. Enable peripheral clocks
-     * 4. Configure NVIC
-     */
+    /* Reset all peripherals, initialize Flash and SysTick */
+    HAL_Init();
 
     /* Configure system clock */
     system_clock_config();
 
-    /* Configure SysTick */
-    systick_config();
-
-    /*
-     * Enable peripheral clocks
-     * 
-     * __HAL_RCC_GPIOA_CLK_ENABLE();
-     * __HAL_RCC_GPIOB_CLK_ENABLE();
-     * __HAL_RCC_USART1_CLK_ENABLE();
-     * __HAL_RCC_ADC_CLK_ENABLE();
-     * __HAL_RCC_RNG_CLK_ENABLE();
-     * __HAL_RCC_RTC_CLK_ENABLE();
-     */
+    /* Enable GPIO clocks */
+    gpio_clock_enable();
 
     g_initialized = true;
 
@@ -111,53 +112,45 @@ int hal_system_init(void)
 
 void hal_system_reset(void)
 {
-    /*
-     * Perform system reset
-     * NVIC_SystemReset();
-     */
-    
-    /* Placeholder - infinite loop */
-    while (1) {
-        /* Wait for watchdog or manual reset */
-    }
+    NVIC_SystemReset();
 }
 
 static void system_clock_config(void)
 {
-    /*
-     * Configure system clock for STM32WB07:
-     * 
-     * - HSE: 32 MHz crystal (if available)
-     * - HSI: 64 MHz internal oscillator
-     * - LSE: 32.768 kHz for RTC
-     * - SYSCLK: 64 MHz
-     * - BLE: Requires 32 MHz for radio
-     * 
-     * Example configuration:
-     * 
-     * RCC_OscInitTypeDef RCC_OscInitStruct = {0};
-     * RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
-     * 
-     * // Configure HSI and LSE
-     * RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI | RCC_OSCILLATORTYPE_LSE;
-     * RCC_OscInitStruct.HSIState = RCC_HSI_ON;
-     * RCC_OscInitStruct.LSEState = RCC_LSE_ON;
-     * HAL_RCC_OscConfig(&RCC_OscInitStruct);
-     * 
-     * // Configure clocks
-     * RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_SYSCLK;
-     * RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_HSI;
-     * HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_1);
-     */
+    RCC_OscInitTypeDef RCC_OscInitStruct = {0};
+    RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+
+    /* Configure HSI and LSE oscillators */
+    RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI | RCC_OSCILLATORTYPE_LSE;
+    RCC_OscInitStruct.HSIState = RCC_HSI_ON;
+    RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+    RCC_OscInitStruct.LSEState = RCC_LSE_ON;
+    
+    if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK) {
+        /* Initialization error */
+        while (1);
+    }
+
+    /* Configure system clock */
+    RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK | RCC_CLOCKTYPE_PCLK1;
+    RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_HSI;
+    RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
+    RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV1;
+    
+    if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_1) != HAL_OK) {
+        while (1);
+    }
+
+    /* Configure SysTick for 1ms interrupts */
+    HAL_SYSTICK_Config(HAL_RCC_GetHCLKFreq() / SYSTICK_FREQ_HZ);
+    HAL_SYSTICK_CLKSourceConfig(SYSTICK_CLKSOURCE_HCLK);
 }
 
-static void systick_config(void)
+static void gpio_clock_enable(void)
 {
-    /*
-     * Configure SysTick for 1ms interrupts
-     * 
-     * SysTick_Config(SystemCoreClock / SYSTICK_FREQ_HZ);
-     */
+    /* Enable GPIO clocks */
+    LL_AHB1_GRP1_EnableClock(LL_AHB1_GRP1_PERIPH_GPIOA);
+    LL_AHB1_GRP1_EnableClock(LL_AHB1_GRP1_PERIPH_GPIOB);
 }
 
 /*============================================================================
@@ -166,29 +159,22 @@ static void systick_config(void)
 
 void hal_delay_ms(uint32_t ms)
 {
-    uint32_t start = g_tick_count;
-    while ((g_tick_count - start) < ms) {
-        /* Wait */
-        __asm volatile("nop");
-    }
+    HAL_Delay(ms);
 }
 
 void hal_delay_us(uint32_t us)
 {
-    /*
-     * Microsecond delay using cycle counting
-     * At 64 MHz, 64 cycles = 1 microsecond
-     */
-    uint32_t cycles = us * (SYSCLK_FREQ_64MHZ / 1000000);
+    /* For short delays, use cycle counting */
+    uint32_t cycles = us * (SystemCoreClock / 1000000);
     
     while (cycles--) {
-        __asm volatile("nop");
+        NOP();
     }
 }
 
 uint32_t hal_get_tick_ms(void)
 {
-    return g_tick_count;
+    return HAL_GetTick();
 }
 
 /*============================================================================
@@ -197,12 +183,12 @@ uint32_t hal_get_tick_ms(void)
 
 void hal_enable_interrupts(void)
 {
-    /* __enable_irq(); */
+    ENABLE_INTERRUPTS();
 }
 
 void hal_disable_interrupts(void)
 {
-    /* __disable_irq(); */
+    DISABLE_INTERRUPTS();
 }
 
 /*============================================================================
@@ -217,33 +203,28 @@ int hal_power_init(const power_config_t *config)
 
     memcpy(&g_power_config, config, sizeof(power_config_t));
 
-    /*
-     * Configure power management for STM32WB07:
-     * 
-     * 1. Configure DEEPSTOP mode if enabled
-     * 2. Configure SRAM retention
-     * 3. Configure wake-up sources
-     * 
-     * Example:
-     * 
-     * // Enable Power controller clock
-     * __HAL_RCC_PWR_CLK_ENABLE();
-     * 
-     * // Configure DEEPSTOP mode
-     * if (config->enable_deepstop) {
-     *     LL_PWR_EnableDEEPSTOP();
-     * }
-     * 
-     * // Configure SRAM retention
-     * if (config->retain_sram) {
-     *     LL_PWR_EnableSRAMRetention();
-     * }
-     * 
-     * // Configure wake-up sources
-     * if (config->wakeup_sources & WAKEUP_SOURCE_RTC) {
-     *     LL_PWR_EnableWakeUpPin(LL_PWR_WAKEUP_PIN_RTC);
-     * }
-     */
+    /* Enable Power controller clock */
+    LL_APB1_GRP1_EnableClock(LL_APB1_GRP1_PERIPH_PWR);
+
+    /* Configure low power mode settings */
+    if (config->enable_deepstop) {
+        /* Enable DEEPSTOP mode capability */
+        LL_PWR_EnableDEEPSTOP2();
+    }
+
+    /* Configure SRAM retention */
+    if (config->retain_sram) {
+        LL_PWR_EnableRAMBankRet(LL_PWR_RAMRET_1);
+    }
+
+    /* Configure wake-up sources */
+    if (config->wakeup_sources & WAKEUP_SOURCE_RTC) {
+        /* RTC wake-up is configured in hal_rtc_init */
+    }
+    
+    if (config->wakeup_sources & WAKEUP_SOURCE_BLE) {
+        /* BLE wake-up is handled by the BLE stack */
+    }
 
     return 0;
 }
@@ -252,88 +233,72 @@ uint8_t hal_power_enter_low_power(power_mode_t mode, uint32_t timeout_ms)
 {
     uint8_t wakeup_source = 0;
 
-    /*
-     * Enter low power mode for STM32WB07:
-     * 
-     * The STM32WB07 has several low power modes:
-     * 
-     * 1. SLEEP: CPU stops, peripherals active
-     *    - Wake on any interrupt
-     *    - ~1mA typical
-     * 
-     * 2. STOP: Most clocks stopped, BLE can stay active
-     *    - Wake on RTC, BLE, or GPIO
-     *    - ~10µA typical (with BLE connection)
-     * 
-     * 3. DEEPSTOP: Lowest power with RAM retention
-     *    - Wake on RTC or GPIO only
-     *    - ~1µA typical
-     * 
-     * For BLE applications, STOP mode is ideal as it maintains
-     * the BLE connection while minimizing power.
-     */
-
     switch (mode) {
         case POWER_MODE_RUN:
             /* Normal operation - nothing to do */
             break;
 
         case POWER_MODE_SLEEP:
-            /*
-             * Enter SLEEP mode
-             * 
-             * HAL_SuspendTick();
-             * HAL_PWR_EnterSLEEPMode(PWR_MAINREGULATOR_ON, PWR_SLEEPENTRY_WFI);
-             * HAL_ResumeTick();
-             */
-            wakeup_source = WAKEUP_SOURCE_BLE;  /* Any interrupt */
+            /* Enter SLEEP mode - wake on any interrupt */
+            HAL_SuspendTick();
+            HAL_PWR_EnterSLEEPMode(PWR_MAINREGULATOR_ON, PWR_SLEEPENTRY_WFI);
+            HAL_ResumeTick();
+            wakeup_source = WAKEUP_SOURCE_BLE;
             break;
 
         case POWER_MODE_STOP:
             /*
-             * Enter STOP mode - BLE stays active
-             * 
-             * This is the key mode for battery optimization while
-             * maintaining BLE connectivity.
-             * 
-             * // Clear wake-up flags
-             * LL_PWR_ClearFlag_WU();
-             * 
-             * // Set STOP mode
-             * LL_PWR_SetPowerMode(LL_PWR_MODE_STOP);
-             * 
-             * // Set SLEEPDEEP bit
-             * SET_BIT(SCB->SCR, SCB_SCR_SLEEPDEEP_Msk);
-             * 
-             * // Enter STOP mode
-             * __WFI();
-             * 
-             * // Clear SLEEPDEEP bit after wakeup
-             * CLEAR_BIT(SCB->SCR, SCB_SCR_SLEEPDEEP_Msk);
-             * 
-             * // Restore clocks
-             * system_clock_config();
+             * Enter STOP mode with BLE connection maintained
+             * The BLE stack handles wake-up for connection events
              */
-            
-            /* Simulate wake-up after timeout */
-            if (timeout_ms > 0) {
-                hal_delay_ms(timeout_ms);
-                wakeup_source = WAKEUP_SOURCE_RTC;
-            } else {
-                wakeup_source = WAKEUP_SOURCE_BLE;
+            {
+                /* Let BLE stack handle low power */
+                uint32_t sleep_time = BTLE_StackTick();
+                
+                if (sleep_time > 0 && sleep_time < timeout_ms) {
+                    /* BLE stack needs to wake up sooner */
+                    timeout_ms = sleep_time;
+                }
+
+                /* Check if we can actually sleep */
+                if (timeout_ms > 10) {
+                    HAL_SuspendTick();
+                    
+                    /* Enter STOP mode */
+                    LL_PWR_SetPowerMode(LL_PWR_MODE_DEEPSTOP);
+                    LL_LPM_EnableDeepSleep();
+                    
+                    __WFI();
+                    
+                    /* Clear SLEEPDEEP bit after wake-up */
+                    LL_LPM_DisableDeepSleep();
+                    
+                    HAL_ResumeTick();
+                }
+                
+                wakeup_source = WAKEUP_SOURCE_RTC | WAKEUP_SOURCE_BLE;
             }
             break;
 
         case POWER_MODE_STANDBY:
             /*
              * Enter DEEPSTOP/STANDBY mode
-             * 
-             * Note: This may disconnect BLE - use carefully
-             * 
-             * LL_PWR_SetPowerMode(LL_PWR_MODE_DEEPSTOP);
-             * SET_BIT(SCB->SCR, SCB_SCR_SLEEPDEEP_Msk);
-             * __WFI();
+             * Note: BLE connection may be lost
              */
+            HAL_SuspendTick();
+            
+            LL_PWR_SetPowerMode(LL_PWR_MODE_DEEPSTOP);
+            LL_LPM_EnableDeepSleep();
+            
+            __WFI();
+            
+            LL_LPM_DisableDeepSleep();
+            
+            /* Re-initialize clocks after wake-up */
+            system_clock_config();
+            
+            HAL_ResumeTick();
+            
             wakeup_source = WAKEUP_SOURCE_RTC;
             break;
     }
@@ -343,44 +308,38 @@ uint8_t hal_power_enter_low_power(power_mode_t mode, uint32_t timeout_ms)
 
 void hal_power_config_wakeup(uint8_t source, bool enable)
 {
-    /*
-     * Configure individual wake-up sources
-     * 
-     * if (source & WAKEUP_SOURCE_RTC) {
-     *     if (enable) {
-     *         LL_PWR_EnableWakeUpPin(LL_PWR_WAKEUP_PIN_RTC);
-     *     } else {
-     *         LL_PWR_DisableWakeUpPin(LL_PWR_WAKEUP_PIN_RTC);
-     *     }
-     * }
-     */
-    (void)source;
-    (void)enable;
+    if (source & WAKEUP_SOURCE_RTC) {
+        if (enable) {
+            /* RTC wake-up enabled in hal_rtc_set_wakeup */
+        } else {
+            hal_rtc_disable_wakeup();
+        }
+    }
 }
 
 power_mode_t hal_power_get_mode(void)
 {
-    return POWER_MODE_RUN;  /* Placeholder */
+    return POWER_MODE_RUN;
 }
 
 uint16_t hal_power_get_battery_mv(void)
 {
-    /*
-     * Read battery voltage using ADC
-     * 
-     * The STM32WB07 can measure VDD directly or through
-     * an external voltage divider.
-     * 
-     * Using internal VBAT measurement:
-     * 
-     * uint16_t adc_value = hal_adc_read(ADC_CHANNEL_VBAT);
-     * uint32_t voltage = (adc_value * ADC_VREF_MV) / 4095;
-     * voltage = voltage * 3;  // VBAT channel has /3 divider
-     * return (uint16_t)voltage;
-     */
-    
-    /* Placeholder - return typical lithium battery voltage */
-    return 3700;
+    uint16_t adc_value;
+    uint32_t voltage;
+
+    /* Enable VBAT channel */
+    LL_ADC_SetCommonPathInternalCh(__LL_ADC_COMMON_INSTANCE(ADC1), 
+                                   LL_ADC_PATH_INTERNAL_VBAT);
+
+    /* Read VBAT channel */
+    adc_value = hal_adc_read(LL_ADC_CHANNEL_VBAT);
+
+    /* Convert to voltage (VBAT has internal /3 divider) */
+    voltage = __LL_ADC_CALC_DATA_TO_VOLTAGE(ADC_VREF_MV, adc_value, 
+                                            LL_ADC_RESOLUTION_12B);
+    voltage = voltage * 3;  /* Compensate for /3 divider */
+
+    return (uint16_t)voltage;
 }
 
 /*============================================================================
@@ -389,83 +348,82 @@ uint16_t hal_power_get_battery_mv(void)
 
 int hal_rtc_init(void)
 {
-    /*
-     * Initialize RTC for STM32WB07:
-     * 
-     * RTC_HandleTypeDef hrtc;
-     * 
-     * hrtc.Instance = RTC;
-     * hrtc.Init.HourFormat = RTC_HOURFORMAT_24;
-     * hrtc.Init.AsynchPrediv = 127;
-     * hrtc.Init.SynchPrediv = 255;
-     * hrtc.Init.OutPut = RTC_OUTPUT_DISABLE;
-     * 
-     * HAL_RTC_Init(&hrtc);
-     * 
-     * // Enable RTC wake-up
-     * HAL_RTCEx_SetWakeUpTimer_IT(&hrtc, 0, RTC_WAKEUPCLOCK_CK_SPRE_16BITS);
-     */
+    RCC_PeriphCLKInitTypeDef PeriphClkInit = {0};
+
+    /* Enable RTC clock from LSE */
+    PeriphClkInit.PeriphClockSelection = RCC_PERIPHCLK_RTC;
+    PeriphClkInit.RTCClockSelection = RCC_RTCCLKSOURCE_LSE;
+    
+    if (HAL_RCCEx_PeriphCLKConfig(&PeriphClkInit) != HAL_OK) {
+        return -1;
+    }
+
+    /* Enable RTC clock */
+    __HAL_RCC_RTC_ENABLE();
+
+    /* Initialize RTC */
+    g_hrtc.Instance = RTC;
+    g_hrtc.Init.HourFormat = RTC_HOURFORMAT_24;
+    g_hrtc.Init.AsynchPrediv = 127;
+    g_hrtc.Init.SynchPrediv = 255;
+    g_hrtc.Init.OutPut = RTC_OUTPUT_DISABLE;
+    g_hrtc.Init.OutPutPolarity = RTC_OUTPUT_POLARITY_HIGH;
+    g_hrtc.Init.OutPutType = RTC_OUTPUT_TYPE_OPENDRAIN;
+    
+    if (HAL_RTC_Init(&g_hrtc) != HAL_OK) {
+        return -1;
+    }
 
     return 0;
 }
 
 int hal_rtc_set_wakeup(uint32_t interval_ms)
 {
-    /*
-     * Configure RTC wake-up timer
-     * 
-     * The RTC wake-up timer can be configured to wake the system
-     * from STOP or DEEPSTOP modes.
-     * 
-     * uint32_t wakeup_counter;
-     * 
-     * // Calculate counter value based on RTC clock
-     * // With 32.768 kHz clock and /16 prescaler: 2048 Hz
-     * wakeup_counter = (interval_ms * 2048) / 1000;
-     * 
-     * HAL_RTCEx_SetWakeUpTimer_IT(&hrtc, wakeup_counter, 
-     *                             RTC_WAKEUPCLOCK_RTCCLK_DIV16);
-     */
-    (void)interval_ms;
+    uint32_t wakeup_counter;
     
+    /* Disable wake-up timer first */
+    HAL_RTCEx_DeactivateWakeUpTimer(&g_hrtc);
+
+    /* Calculate counter value
+     * With RTC clock = 32768 Hz and /16 prescaler: 2048 Hz
+     * Counter = interval_ms * 2048 / 1000
+     */
+    wakeup_counter = (interval_ms * 2048) / 1000;
+    
+    if (wakeup_counter > 0xFFFF) {
+        wakeup_counter = 0xFFFF;
+    }
+
+    /* Set wake-up timer */
+    if (HAL_RTCEx_SetWakeUpTimer_IT(&g_hrtc, wakeup_counter, 
+                                     RTC_WAKEUPCLOCK_RTCCLK_DIV16) != HAL_OK) {
+        return -1;
+    }
+
     return 0;
 }
 
 void hal_rtc_disable_wakeup(void)
 {
-    /*
-     * Disable RTC wake-up timer
-     * 
-     * HAL_RTCEx_DeactivateWakeUpTimer(&hrtc);
-     */
+    HAL_RTCEx_DeactivateWakeUpTimer(&g_hrtc);
 }
 
 uint32_t hal_rtc_get_timestamp(void)
 {
-    /*
-     * Get current RTC timestamp
-     * 
-     * RTC_TimeTypeDef time;
-     * RTC_DateTypeDef date;
-     * 
-     * HAL_RTC_GetTime(&hrtc, &time, RTC_FORMAT_BIN);
-     * HAL_RTC_GetDate(&hrtc, &date, RTC_FORMAT_BIN);
-     * 
-     * // Convert to Unix timestamp
-     * struct tm t = {
-     *     .tm_year = date.Year + 100,  // Years since 1900
-     *     .tm_mon = date.Month - 1,
-     *     .tm_mday = date.Date,
-     *     .tm_hour = time.Hours,
-     *     .tm_min = time.Minutes,
-     *     .tm_sec = time.Seconds
-     * };
-     * 
-     * return (uint32_t)mktime(&t);
-     */
-    
-    /* Placeholder - return tick count as pseudo-timestamp */
-    return g_tick_count / 1000;
+    RTC_TimeTypeDef time;
+    RTC_DateTypeDef date;
+    uint32_t timestamp;
+
+    HAL_RTC_GetTime(&g_hrtc, &time, RTC_FORMAT_BIN);
+    HAL_RTC_GetDate(&g_hrtc, &date, RTC_FORMAT_BIN);
+
+    /* Simple timestamp calculation (not full Unix timestamp) */
+    timestamp = ((uint32_t)date.Date * 86400) +
+                ((uint32_t)time.Hours * 3600) +
+                ((uint32_t)time.Minutes * 60) +
+                (uint32_t)time.Seconds;
+
+    return timestamp;
 }
 
 /*============================================================================
@@ -474,71 +432,58 @@ uint32_t hal_rtc_get_timestamp(void)
 
 void hal_gpio_config(gpio_port_t port, uint8_t pin, gpio_mode_t mode, gpio_pull_t pull)
 {
-    /*
-     * Configure GPIO pin
-     * 
-     * GPIO_TypeDef *gpio = (port == GPIO_PORT_A) ? GPIOA : GPIOB;
-     * 
-     * LL_GPIO_InitTypeDef gpio_init = {0};
-     * gpio_init.Pin = (1 << pin);
-     * gpio_init.Pull = (pull == GPIO_PULL_UP) ? LL_GPIO_PULL_UP :
-     *                  (pull == GPIO_PULL_DOWN) ? LL_GPIO_PULL_DOWN :
-     *                  LL_GPIO_PULL_NO;
-     * 
-     * switch (mode) {
-     *     case GPIO_MODE_INPUT:
-     *         gpio_init.Mode = LL_GPIO_MODE_INPUT;
-     *         break;
-     *     case GPIO_MODE_OUTPUT:
-     *         gpio_init.Mode = LL_GPIO_MODE_OUTPUT;
-     *         gpio_init.OutputType = LL_GPIO_OUTPUT_PUSHPULL;
-     *         break;
-     *     case GPIO_MODE_AF:
-     *         gpio_init.Mode = LL_GPIO_MODE_ALTERNATE;
-     *         break;
-     *     case GPIO_MODE_ANALOG:
-     *         gpio_init.Mode = LL_GPIO_MODE_ANALOG;
-     *         break;
-     * }
-     * 
-     * LL_GPIO_Init(gpio, &gpio_init);
-     */
-    (void)port;
-    (void)pin;
-    (void)mode;
-    (void)pull;
+    GPIO_TypeDef *gpio = (port == GPIO_PORT_A) ? GPIOA : GPIOB;
+    LL_GPIO_InitTypeDef gpio_init = {0};
+    
+    gpio_init.Pin = (1 << pin);
+    
+    switch (pull) {
+        case GPIO_PULL_UP:
+            gpio_init.Pull = LL_GPIO_PULL_UP;
+            break;
+        case GPIO_PULL_DOWN:
+            gpio_init.Pull = LL_GPIO_PULL_DOWN;
+            break;
+        default:
+            gpio_init.Pull = LL_GPIO_PULL_NO;
+            break;
+    }
+
+    switch (mode) {
+        case GPIO_MODE_INPUT:
+            gpio_init.Mode = LL_GPIO_MODE_INPUT;
+            break;
+        case GPIO_MODE_OUTPUT:
+            gpio_init.Mode = LL_GPIO_MODE_OUTPUT;
+            gpio_init.OutputType = LL_GPIO_OUTPUT_PUSHPULL;
+            gpio_init.Speed = LL_GPIO_SPEED_FREQ_LOW;
+            break;
+        case GPIO_MODE_AF:
+            gpio_init.Mode = LL_GPIO_MODE_ALTERNATE;
+            break;
+        case GPIO_MODE_ANALOG:
+            gpio_init.Mode = LL_GPIO_MODE_ANALOG;
+            break;
+    }
+
+    LL_GPIO_Init(gpio, &gpio_init);
 }
 
 void hal_gpio_write(gpio_port_t port, uint8_t pin, bool state)
 {
-    /*
-     * Set GPIO output state
-     * 
-     * GPIO_TypeDef *gpio = (port == GPIO_PORT_A) ? GPIOA : GPIOB;
-     * 
-     * if (state) {
-     *     LL_GPIO_SetOutputPin(gpio, (1 << pin));
-     * } else {
-     *     LL_GPIO_ResetOutputPin(gpio, (1 << pin));
-     * }
-     */
-    (void)port;
-    (void)pin;
-    (void)state;
+    GPIO_TypeDef *gpio = (port == GPIO_PORT_A) ? GPIOA : GPIOB;
+    
+    if (state) {
+        LL_GPIO_SetOutputPin(gpio, (1 << pin));
+    } else {
+        LL_GPIO_ResetOutputPin(gpio, (1 << pin));
+    }
 }
 
 bool hal_gpio_read(gpio_port_t port, uint8_t pin)
 {
-    /*
-     * Read GPIO input state
-     * 
-     * GPIO_TypeDef *gpio = (port == GPIO_PORT_A) ? GPIOA : GPIOB;
-     * return LL_GPIO_IsInputPinSet(gpio, (1 << pin));
-     */
-    (void)port;
-    (void)pin;
-    
-    return false;
+    GPIO_TypeDef *gpio = (port == GPIO_PORT_A) ? GPIOA : GPIOB;
+    return LL_GPIO_IsInputPinSet(gpio, (1 << pin));
 }
 
 /*============================================================================
@@ -547,52 +492,57 @@ bool hal_gpio_read(gpio_port_t port, uint8_t pin)
 
 int hal_uart_init(uint32_t baudrate)
 {
-    /*
-     * Initialize UART for debug output
-     * 
-     * On STM32WB07, typically USART1 is used for debug:
-     * - TX: PA9
-     * - RX: PA10
-     * 
-     * LL_USART_InitTypeDef usart_init = {0};
-     * 
-     * // Configure GPIO for USART
-     * LL_GPIO_InitTypeDef gpio_init = {0};
-     * gpio_init.Pin = LL_GPIO_PIN_9 | LL_GPIO_PIN_10;
-     * gpio_init.Mode = LL_GPIO_MODE_ALTERNATE;
-     * gpio_init.Alternate = LL_GPIO_AF_7;  // USART1
-     * LL_GPIO_Init(GPIOA, &gpio_init);
-     * 
-     * // Configure USART
-     * usart_init.BaudRate = baudrate;
-     * usart_init.DataWidth = LL_USART_DATAWIDTH_8B;
-     * usart_init.StopBits = LL_USART_STOPBITS_1;
-     * usart_init.Parity = LL_USART_PARITY_NONE;
-     * usart_init.TransferDirection = LL_USART_DIRECTION_TX_RX;
-     * LL_USART_Init(USART1, &usart_init);
-     * 
-     * LL_USART_Enable(USART1);
-     */
-    (void)baudrate;
+    LL_USART_InitTypeDef usart_init = {0};
+    LL_GPIO_InitTypeDef gpio_init = {0};
+
+    /* Enable USART1 clock */
+    LL_APB1_GRP1_EnableClock(LL_APB1_GRP1_PERIPH_USART1);
+
+    /* Configure TX pin */
+    gpio_init.Pin = DEBUG_TX_GPIO_PIN;
+    gpio_init.Mode = LL_GPIO_MODE_ALTERNATE;
+    gpio_init.Speed = LL_GPIO_SPEED_FREQ_HIGH;
+    gpio_init.OutputType = LL_GPIO_OUTPUT_PUSHPULL;
+    gpio_init.Pull = LL_GPIO_PULL_NO;
+    gpio_init.Alternate = DEBUG_GPIO_AF;
+    LL_GPIO_Init(DEBUG_TX_GPIO_PORT, &gpio_init);
+
+    /* Configure RX pin */
+    gpio_init.Pin = DEBUG_RX_GPIO_PIN;
+    gpio_init.Mode = LL_GPIO_MODE_ALTERNATE;
+    gpio_init.Pull = LL_GPIO_PULL_UP;
+    gpio_init.Alternate = DEBUG_GPIO_AF;
+    LL_GPIO_Init(DEBUG_RX_GPIO_PORT, &gpio_init);
+
+    /* Configure USART */
+    usart_init.PrescalerValue = LL_USART_PRESCALER_DIV1;
+    usart_init.BaudRate = baudrate;
+    usart_init.DataWidth = LL_USART_DATAWIDTH_8B;
+    usart_init.StopBits = LL_USART_STOPBITS_1;
+    usart_init.Parity = LL_USART_PARITY_NONE;
+    usart_init.TransferDirection = LL_USART_DIRECTION_TX_RX;
+    usart_init.HardwareFlowControl = LL_USART_HWCONTROL_NONE;
+    usart_init.OverSampling = LL_USART_OVERSAMPLING_16;
     
+    LL_USART_Init(DEBUG_USART, &usart_init);
+    LL_USART_Enable(DEBUG_USART);
+
     return 0;
 }
 
 void hal_uart_send(const uint8_t *data, uint16_t len)
 {
-    /*
-     * Send data over UART
-     * 
-     * for (uint16_t i = 0; i < len; i++) {
-     *     while (!LL_USART_IsActiveFlag_TXE(USART1)) { }
-     *     LL_USART_TransmitData8(USART1, data[i]);
-     * }
-     * 
-     * // Wait for transmission complete
-     * while (!LL_USART_IsActiveFlag_TC(USART1)) { }
-     */
-    (void)data;
-    (void)len;
+    for (uint16_t i = 0; i < len; i++) {
+        while (!LL_USART_IsActiveFlag_TXE(DEBUG_USART)) {
+            /* Wait for TX empty */
+        }
+        LL_USART_TransmitData8(DEBUG_USART, data[i]);
+    }
+
+    /* Wait for transmission complete */
+    while (!LL_USART_IsActiveFlag_TC(DEBUG_USART)) {
+        /* Wait */
+    }
 }
 
 void hal_debug_print(const char *fmt, ...)
@@ -615,77 +565,69 @@ void hal_debug_print(const char *fmt, ...)
 
 int hal_adc_init(void)
 {
-    /*
-     * Initialize ADC
-     * 
-     * LL_ADC_InitTypeDef adc_init = {0};
-     * LL_ADC_REG_InitTypeDef adc_reg_init = {0};
-     * 
-     * // Configure ADC
-     * adc_init.Resolution = LL_ADC_RESOLUTION_12B;
-     * adc_init.DataAlignment = LL_ADC_DATA_ALIGN_RIGHT;
-     * LL_ADC_Init(ADC, &adc_init);
-     * 
-     * // Configure regular conversion
-     * adc_reg_init.TriggerSource = LL_ADC_REG_TRIG_SOFTWARE;
-     * adc_reg_init.ContinuousMode = LL_ADC_REG_CONV_SINGLE;
-     * LL_ADC_REG_Init(ADC, &adc_reg_init);
-     * 
-     * // Enable ADC
-     * LL_ADC_Enable(ADC);
-     */
+    /* Enable ADC clock */
+    LL_APB1_GRP1_EnableClock(LL_APB1_GRP1_PERIPH_ADC);
+
+    /* Configure ADC */
+    LL_ADC_SetResolution(ADC1, LL_ADC_RESOLUTION_12B);
+    LL_ADC_SetDataAlignment(ADC1, LL_ADC_DATA_ALIGN_RIGHT);
+    LL_ADC_SetSequencersScanMode(ADC1, LL_ADC_SEQ_SCAN_DISABLE);
     
+    /* Configure sampling time */
+    LL_ADC_SetChannelSamplingTime(ADC1, LL_ADC_CHANNEL_TEMPSENSOR, 
+                                  LL_ADC_SAMPLINGTIME_160CYCLES);
+    LL_ADC_SetChannelSamplingTime(ADC1, LL_ADC_CHANNEL_VBAT, 
+                                  LL_ADC_SAMPLINGTIME_160CYCLES);
+
+    /* Enable ADC */
+    LL_ADC_Enable(ADC1);
+    
+    /* Wait for ADC ready */
+    while (!LL_ADC_IsActiveFlag_ADRDY(ADC1)) {
+        /* Wait */
+    }
+
     return 0;
 }
 
 uint16_t hal_adc_read(uint8_t channel)
 {
-    /*
-     * Read ADC channel
-     * 
-     * // Configure channel
-     * LL_ADC_REG_SetSequencerRanks(ADC, LL_ADC_REG_RANK_1, channel);
-     * LL_ADC_SetChannelSamplingTime(ADC, channel, LL_ADC_SAMPLINGTIME_160CYCLES);
-     * 
-     * // Start conversion
-     * LL_ADC_REG_StartConversion(ADC);
-     * 
-     * // Wait for conversion
-     * while (!LL_ADC_IsActiveFlag_EOC(ADC)) { }
-     * 
-     * // Read result
-     * return LL_ADC_REG_ReadConversionData12(ADC);
-     */
-    (void)channel;
-    
-    return 2048;  /* Placeholder - mid-scale value */
+    /* Configure channel */
+    LL_ADC_REG_SetSequencerRanks(ADC1, LL_ADC_REG_RANK_1, channel);
+
+    /* Start conversion */
+    LL_ADC_REG_StartConversion(ADC1);
+
+    /* Wait for conversion complete */
+    while (!LL_ADC_IsActiveFlag_EOC(ADC1)) {
+        /* Wait */
+    }
+
+    /* Read result */
+    return LL_ADC_REG_ReadConversionData12(ADC1);
 }
 
 int16_t hal_adc_read_temperature(void)
 {
-    /*
-     * Read internal temperature sensor
-     * 
-     * The STM32WB07 has an internal temperature sensor connected
-     * to a dedicated ADC channel.
-     * 
-     * // Enable temperature sensor
-     * LL_ADC_SetCommonPathInternalCh(ADC_COMMON, LL_ADC_PATH_INTERNAL_TEMPSENSOR);
-     * 
-     * // Read temperature sensor ADC value
-     * uint16_t adc_value = hal_adc_read(ADC_CHANNEL_TEMPSENSOR);
-     * 
-     * // Convert to temperature
-     * // Using calibration values from datasheet
-     * int32_t temp = ((int32_t)adc_value - TEMP_CAL1_ADC) * 1000;
-     * temp = temp / (int32_t)(TEMP_SLOPE * 4095 / ADC_VREF_MV);
-     * temp = temp + (TEMP_CAL1_VALUE * 100);  // Result in 0.01°C
-     * 
-     * return (int16_t)temp;
-     */
+    uint16_t adc_value;
+    int32_t temperature;
+
+    /* Enable temperature sensor */
+    LL_ADC_SetCommonPathInternalCh(__LL_ADC_COMMON_INSTANCE(ADC1), 
+                                   LL_ADC_PATH_INTERNAL_TEMPSENSOR);
     
-    /* Placeholder - return room temperature */
-    return 2500;  /* 25.00°C */
+    /* Wait for temperature sensor stabilization */
+    hal_delay_us(120);
+
+    /* Read temperature sensor */
+    adc_value = hal_adc_read(LL_ADC_CHANNEL_TEMPSENSOR);
+
+    /* Calculate temperature using calibration data */
+    temperature = __LL_ADC_CALC_TEMPERATURE(ADC_VREF_MV, adc_value, 
+                                            LL_ADC_RESOLUTION_12B);
+
+    /* Return in 0.01°C units */
+    return (int16_t)(temperature * 100);
 }
 
 /*============================================================================
@@ -694,36 +636,23 @@ int16_t hal_adc_read_temperature(void)
 
 int hal_rng_init(void)
 {
-    /*
-     * Initialize hardware RNG
-     * 
-     * The STM32WB07 has a True Random Number Generator (TRNG)
-     * 
-     * // Enable RNG clock
-     * __HAL_RCC_RNG_CLK_ENABLE();
-     * 
-     * // Enable RNG
-     * LL_RNG_Enable(RNG);
-     */
-    
+    /* Enable RNG clock */
+    LL_AHB1_GRP1_EnableClock(LL_AHB1_GRP1_PERIPH_RNG);
+
+    /* Enable RNG */
+    LL_RNG_Enable(RNG);
+
     return 0;
 }
 
 uint32_t hal_rng_get(void)
 {
-    /*
-     * Get random number
-     * 
-     * // Wait for random number ready
-     * while (!LL_RNG_IsActiveFlag_DRDY(RNG)) { }
-     * 
-     * return LL_RNG_ReadRandData32(RNG);
-     */
-    
-    /* Placeholder - return pseudo-random based on tick */
-    static uint32_t seed = 0x12345678;
-    seed = seed * 1103515245 + 12345;
-    return seed ^ g_tick_count;
+    /* Wait for random number ready */
+    while (!LL_RNG_IsActiveFlag_DRDY(RNG)) {
+        /* Wait */
+    }
+
+    return LL_RNG_ReadRandData32(RNG);
 }
 
 /*============================================================================
@@ -732,56 +661,63 @@ uint32_t hal_rng_get(void)
 
 int hal_watchdog_init(uint32_t timeout_ms)
 {
-    /*
-     * Initialize Independent Watchdog (IWDG)
-     * 
-     * // Calculate prescaler and reload value
-     * // IWDG clock is 32 kHz LSI
-     * uint32_t prescaler = IWDG_PRESCALER_256;  // 125 Hz
-     * uint32_t reload = (timeout_ms * 125) / 1000;
-     * 
-     * if (reload > 4095) reload = 4095;
-     * 
-     * // Initialize IWDG
-     * IWDG->KR = IWDG_KEY_ENABLE;
-     * IWDG->KR = IWDG_KEY_WRITE_ACCESS_ENABLE;
-     * IWDG->PR = prescaler;
-     * IWDG->RLR = reload;
-     * 
-     * // Wait for registers to update
-     * while (IWDG->SR != 0) { }
-     * 
-     * // Refresh watchdog
-     * IWDG->KR = IWDG_KEY_RELOAD;
-     */
-    (void)timeout_ms;
+    uint32_t prescaler;
+    uint32_t reload;
+
+    /* IWDG clock is ~32 kHz LSI */
+    /* With /256 prescaler: 125 Hz */
+    prescaler = LL_IWDG_PRESCALER_256;
+    reload = (timeout_ms * 125) / 1000;
     
+    if (reload > 4095) {
+        reload = 4095;
+    }
+    if (reload < 1) {
+        reload = 1;
+    }
+
+    /* Enable IWDG */
+    LL_IWDG_Enable(IWDG);
+    LL_IWDG_EnableWriteAccess(IWDG);
+    LL_IWDG_SetPrescaler(IWDG, prescaler);
+    LL_IWDG_SetReloadCounter(IWDG, reload);
+
+    /* Wait for registers to be updated */
+    while (LL_IWDG_IsActiveFlag_PVU(IWDG) || 
+           LL_IWDG_IsActiveFlag_RVU(IWDG)) {
+        /* Wait */
+    }
+
+    /* Initial refresh */
+    LL_IWDG_ReloadCounter(IWDG);
+
     return 0;
 }
 
 void hal_watchdog_refresh(void)
 {
-    /*
-     * Refresh watchdog counter
-     * 
-     * IWDG->KR = IWDG_KEY_RELOAD;
-     */
+    LL_IWDG_ReloadCounter(IWDG);
 }
 
 /*============================================================================
  * INTERRUPT HANDLERS
  *============================================================================*/
 
-/*
- * SysTick interrupt handler
- * Called every 1ms
+/**
+ * @brief SysTick interrupt handler
  */
 void SysTick_Handler(void)
 {
-    g_tick_count++;
-    
-    /*
-     * Also call HAL tick increment if using STM32 HAL
-     * HAL_IncTick();
-     */
+    HAL_IncTick();
+}
+
+/**
+ * @brief RTC wake-up interrupt handler
+ */
+void RTC_IRQHandler(void)
+{
+    if (LL_RTC_IsActiveFlag_WUT(RTC)) {
+        LL_RTC_ClearFlag_WUT(RTC);
+        NVIC_ClearPendingIRQ(RTC_IRQn);
+    }
 }
